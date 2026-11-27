@@ -66,7 +66,8 @@ import {
   evaluateEnvironmentalOverrides,
   calculateVannameiCheckTray,
   lookupPreviousSessionObservation,
-  calculateSessionFeedPlan 
+  calculateSessionFeedPlan,
+  applyObservationAdjustment
 } from '../services/calculationService';
 import { calculateFeedDifference } from '../utils/calculations';
 import { formatDisplayNumber } from '../lib/ruleEngine';
@@ -131,6 +132,11 @@ export default function FeedCalculator({
   const [trayObservation, setTrayObservation] = useState('none');
   const [criticalConditions, setCriticalConditions] = useState([]);
 
+  // Session-wise per-session observation state (Bug Fix 1 — per-session, not deferred)
+  // Key = session id (e.g. 'morning', '7_am'), Value = observation id string (e.g. 'consumed')
+  const [sessionObservations, setSessionObservations] = useState({});
+  const [applyObsToAllSessions, setApplyObsToAllSessions] = useState(false);
+
   // Feature 3: Feed Accountability State
   const [confirmedFeed, setConfirmedFeed] = useState('');
   const [isConfirmedManuallySet, setIsConfirmedManuallySet] = useState(false);
@@ -164,6 +170,7 @@ export default function FeedCalculator({
   const isCustomSpecies = currentSpeciesObj.id === 'custom';
   const isVannamei = currentSpeciesObj.id === 'vannamei';
   const isFreshwaterPrawn = currentSpeciesObj.id === 'freshwater_prawn';
+  const isCrustacean = Boolean(currentSpeciesObj.isCrustacean || isVannamei || isFreshwaterPrawn);
 
   // Handle Pond Selection
   const handlePondSelect = (pondId) => {
@@ -180,7 +187,7 @@ export default function FeedCalculator({
       if (matchedSpecies) {
         setSelectedSpeciesId(matchedSpecies.id);
         setObservationMethod(getSpeciesDefaultObservationMethod(matchedSpecies.id));
-        if (matchedSpecies.id === 'vannamei') {
+        if (matchedSpecies.isCrustacean || matchedSpecies.id === 'vannamei' || matchedSpecies.id === 'freshwater_prawn') {
           setSelectedSession('7_am');
         } else {
           setSelectedSession('morning');
@@ -211,35 +218,31 @@ export default function FeedCalculator({
     setCriticalConditions([]);
     setCommonCarpMudObscured(false);
     setMagurDelayedInspection(false);
+    setSessionObservations({});
+    setApplyObsToAllSessions(false);
 
     const defaultObs = getSpeciesDefaultObservationMethod(newSpeciesId);
     setObservationMethod(defaultObs);
 
     const newObj = SPECIES_LIST.find((s) => s.id === newSpeciesId);
-    if (newObj?.id === 'vannamei') {
-      setCultureStage('Grow-out');
-      setCultureAge('30');
-      setAverageWeight('3.1');
-      setFeedPrice('65');
-      setManualRate('');
+    if (newObj?.isCrustacean || newObj?.id === 'vannamei' || newObj?.id === 'freshwater_prawn') {
       setSelectedSession('7_am');
-    } else {
-      setSelectedSession('morning');
-      if (newObj?.id === 'freshwater_prawn') {
+      if (newObj?.id === 'vannamei') {
+        setCultureStage('Grow-out');
+        setCultureAge('30');
+        setAverageWeight('3.1');
+        setFeedPrice('65');
+        setManualRate('');
+      } else if (newObj?.id === 'freshwater_prawn') {
         setCultureStage('Grow-out');
         setFeedType('pellet');
         setAverageWeight('25');
         setFeedPrice('55');
         setManualRate('3.5');
-      } else if (!newObj?.isCustom && newObj?.id !== 'magur' && newObj?.id !== 'grass_carp') {
-        if (cultureStage === 'Nursery' && newObj?.category === 'IMC') {
-          setManualRate('');
-        } else {
-          setManualRate('');
-        }
-      } else {
-        setManualRate('');
       }
+    } else {
+      setSelectedSession('morning');
+      setManualRate('');
     }
   };
 
@@ -368,16 +371,81 @@ export default function FeedCalculator({
     isChemicalTreatment
   ]);
 
+  // Session-wise observation helpers (must be defined before useMemos that use them)
+  // Get the observation id for a given session id
+  const getSessionObsId = (sessId) => {
+    return sessionObservations[sessId] || 'none';
+  };
+
+  // Get the observation data object for a given session id
+  const getSessionObsData = (sessId) => {
+    const obsId = getSessionObsId(sessId);
+    if (!obsId || obsId === 'none') return null;
+    if (observationMethod === 'floating_feed') return FLOATING_FEED_OBSERVATIONS.find(o => o.id === obsId) || null;
+    if (observationMethod === 'green_fodder_frame') return GREEN_FODDER_OBSERVATIONS.find(o => o.id === obsId) || null;
+    if (observationMethod === 'vannamei_check_tray' || observationMethod === 'prawn_feed_tray' || isCrustacean) {
+      return FEEDING_TRAY_OBSERVATIONS.find(o => o.id === obsId) || null;
+    }
+    return SUBMERGED_TRAY_OBSERVATIONS.find(o => o.id === obsId) || null;
+  };
+
+  // Set observation for a session (or all sessions if checkbox is on)
+  const setSessionObs = (sessId, obsId, isIndividual = false) => {
+    if (applyObsToAllSessions && !isIndividual) {
+      const allSessions = isCrustacean ? VANNAMEI_SESSIONS.map(s => s.id) : DEFAULT_SESSIONS.map(s => s.id);
+      const newMap = {};
+      allSessions.forEach(s => { newMap[s] = obsId; });
+      setSessionObservations(newMap);
+    } else {
+      if (applyObsToAllSessions && isIndividual) {
+        setApplyObsToAllSessions(false);
+      }
+      setSessionObservations(prev => ({ ...prev, [sessId]: obsId }));
+    }
+    setIsSaved(false);
+  };
+
   // Strict session-wise feed plan (Daily baseline preserved; session allocated transparently) (Section 3 & 5)
   const sessionPlan = useMemo(() => {
     const dailyBase = calculationResult.dailyFeed || 0;
+
+    // Determine correct session split percent (Bug Fix 2)
+    let splitPercent = 50;
+    if (isCrustacean) splitPercent = 25;
+    else if (currentSpeciesObj.id === 'tilapia' && isExtendedTilapiaSchedule) splitPercent = 25;
+
+    // Inline obs lookup for selectedSession
+    const obsId = sessionObservations[selectedSession] || 'none';
+
+    let currentObsForCalc = null;
+    if (obsId && obsId !== 'none') {
+      let obsRecord = null;
+      if (observationMethod === 'floating_feed') obsRecord = FLOATING_FEED_OBSERVATIONS.find(o => o.id === obsId);
+      else if (observationMethod === 'green_fodder_frame') obsRecord = GREEN_FODDER_OBSERVATIONS.find(o => o.id === obsId);
+      else if (observationMethod === 'vannamei_check_tray' || observationMethod === 'prawn_feed_tray' || isCrustacean) obsRecord = FEEDING_TRAY_OBSERVATIONS.find(o => o.id === obsId);
+      else obsRecord = SUBMERGED_TRAY_OBSERVATIONS.find(o => o.id === obsId);
+
+      if (obsRecord) {
+        // Vannamei uses vannamei_adjustment field; others use adjustmentPercent
+        const adjPct = isVannamei && obsRecord.vannamei_adjustment !== undefined
+          ? obsRecord.vannamei_adjustment
+          : (!isCrustacean && obsRecord.adjustmentPercent !== undefined ? obsRecord.adjustmentPercent : 0);
+        const action = isFreshwaterPrawn
+          ? (obsRecord.prawn_guidance || obsRecord.action || '')
+          : (obsRecord.vannamei_action || obsRecord.action || '');
+        currentObsForCalc = { adjustmentPercent: adjPct, action };
+      }
+    }
+
     return calculateSessionFeedPlan({
       dailyBaseFeed: dailyBase,
       speciesId: currentSpeciesObj.id,
       session: selectedSession,
+      sessionSplitPercent: splitPercent,
       isExtendedTilapia: isExtendedTilapiaSchedule,
       previousObservation: previousSessionObs,
-      environmentalOverride: environmentalEval
+      environmentalOverride: environmentalEval,
+      currentObservation: currentObsForCalc,
     });
   }, [
     calculationResult.dailyFeed,
@@ -385,10 +453,15 @@ export default function FeedCalculator({
     selectedSession,
     isExtendedTilapiaSchedule,
     previousSessionObs,
-    environmentalEval
+    environmentalEval,
+    isCrustacean,
+    isVannamei,
+    isFreshwaterPrawn,
+    observationMethod,
+    sessionObservations,
   ]);
 
-  // Vannamei Check-Tray calculation (Tray feed g = session feed kg * tray rate g/kg) (Section 6)
+  // Vannamei Check-Tray calculation for the SELECTED session (now uses correct session quantity after Bug Fix 2)
   const vannameiTrayCalc = useMemo(() => {
     if (!isVannamei) return null;
     const sessionPlannedKg = (sessionPlan && sessionPlan.proposedQuantity !== undefined)
@@ -398,10 +471,91 @@ export default function FeedCalculator({
     return calculateVannameiCheckTray(sessionPlannedKg, avgWeightG);
   }, [isVannamei, sessionPlan, averageWeight]);
 
-  // Active observation detail
+  // Per-session calculations for the 4-column crustacean session grid (Bug Fix 2 & 3)
+  const perSessionData = useMemo(() => {
+    if (!isCrustacean) return {};
+    const dailyFeed = calculationResult.dailyFeed || calculationResult.calculatedFeed || 0;
+    const avgWeightG = Number(averageWeight) || 0;
+    const result = {};
+    VANNAMEI_SESSIONS.forEach(sess => {
+      const baseKg = Number((dailyFeed * 0.25).toFixed(3));
+      const obsId = sessionObservations[sess.id] || 'none';
+      let finalKg = baseKg;
+      let obsData = null;
+      let adjPct = 0;
+      let obsAction = '';
+      if (obsId && obsId !== 'none') {
+        obsData = FEEDING_TRAY_OBSERVATIONS.find(o => o.id === obsId) || null;
+        if (obsData) {
+          adjPct = isVannamei && obsData.vannamei_adjustment !== undefined ? obsData.vannamei_adjustment : 0;
+          obsAction = isFreshwaterPrawn
+            ? (lang === 'mr' ? (obsData.prawn_guidance_mr || obsData.prawn_guidance) : obsData.prawn_guidance)
+            : (lang === 'mr' ? (obsData.vannamei_guidance_mr || obsData.vannamei_action || obsData.action) : (obsData.vannamei_action || obsData.action || ''));
+          if (adjPct !== 0 && isVannamei) {
+            const { adjustedFeed } = applyObservationAdjustment(baseKg, adjPct);
+            finalKg = adjustedFeed;
+          }
+        }
+      }
+      const trayCalc = isVannamei ? calculateVannameiCheckTray(finalKg, avgWeightG) : null;
+      result[sess.id] = { baseKg, finalKg, adjPct, obsId, obsData, obsAction, trayCalc };
+    });
+    return result;
+  }, [isCrustacean, isVannamei, isFreshwaterPrawn, calculationResult.dailyFeed, calculationResult.calculatedFeed, averageWeight, sessionObservations, lang]);
+
+  // Per-session calculations for the 2-column finfish session grid
+  const finfishSessionData = useMemo(() => {
+    if (isCrustacean) return null;
+    const obsArr = observationMethod === 'floating_feed' ? FLOATING_FEED_OBSERVATIONS
+      : observationMethod === 'green_fodder_frame' ? GREEN_FODDER_OBSERVATIONS
+      : SUBMERGED_TRAY_OBSERVATIONS;
+
+    const computeSession = (sessKey, baseFeed) => {
+      const baseKg = Number((Number(baseFeed) || 0).toFixed(3));
+      const obsId = sessionObservations[sessKey] || 'none';
+      const obsData = obsArr.find(o => o.id === obsId) || null;
+      let finalKg = baseKg;
+      let adjPct = 0;
+      let action = '';
+      if (obsData && obsId !== 'none') {
+        adjPct = obsData.adjustmentPercent !== undefined ? obsData.adjustmentPercent : 0;
+        action = lang === 'mr' ? (obsData.action_mr || obsData.action) : obsData.action;
+        if (adjPct !== 0) {
+          finalKg = applyObservationAdjustment(baseKg, adjPct).adjustedFeed;
+        }
+      }
+      return { baseKg, finalKg, adjPct, obsId, obsData, action };
+    };
+
+    return {
+      morning: computeSession('morning', calculationResult.morningFeed),
+      evening: computeSession('evening', calculationResult.eveningFeed),
+    };
+  }, [isCrustacean, observationMethod, sessionObservations, calculationResult.morningFeed, calculationResult.eveningFeed, lang]);
+
+  // Active observation detail — now reflects the SELECTED SESSION's observation (not a single global state)
   const activeObservationData = useMemo(() => {
+    // For crustaceans, use the session-wise observation for selectedSession
+    if (isCrustacean) {
+      const obsId = getSessionObsId(selectedSession);
+      if (!obsId || obsId === 'none') return null;
+      const found = FEEDING_TRAY_OBSERVATIONS.find(o => o.id === obsId);
+      return found ? {
+        id: found.id,
+        label: found.label,
+        label_mr: found.label_mr,
+        action: isFreshwaterPrawn ? (found.prawn_guidance || found.action) : (found.vannamei_action || found.action),
+        action_mr: isFreshwaterPrawn ? (found.prawn_guidance_mr || found.action_mr) : found.action_mr,
+        adjustmentPercent: isVannamei && found.vannamei_adjustment !== undefined ? found.vannamei_adjustment : (found.adjustmentPercent || 0),
+        guidance: isFreshwaterPrawn ? (found.prawn_guidance || found.action) : (found.vannamei_guidance || found.action),
+        guidance_mr: isFreshwaterPrawn ? (found.prawn_guidance_mr || found.action_mr) : (found.vannamei_guidance_mr || found.action_mr)
+      } : null;
+    }
+    // For finfish, use the per-session observation for selectedSession
+    const finObs = getSessionObsId(selectedSession);
     if (observationMethod === 'floating_feed') {
-      const found = FLOATING_FEED_OBSERVATIONS.find(o => o.id === floatingObs);
+      const obsId = finObs !== 'none' ? finObs : floatingObs;
+      const found = FLOATING_FEED_OBSERVATIONS.find(o => o.id === obsId);
       return found ? {
         id: found.id,
         label: found.label,
@@ -414,7 +568,8 @@ export default function FeedCalculator({
       } : null;
     }
     if (observationMethod === 'green_fodder_frame') {
-      const found = GREEN_FODDER_OBSERVATIONS.find(o => o.id === fodderObs);
+      const obsId = finObs !== 'none' ? finObs : fodderObs;
+      const found = GREEN_FODDER_OBSERVATIONS.find(o => o.id === obsId);
       return found ? {
         id: found.id,
         label: found.label,
@@ -427,7 +582,8 @@ export default function FeedCalculator({
       } : null;
     }
     // Default submerged or suspended tray
-    const found = SUBMERGED_TRAY_OBSERVATIONS.find(o => o.id === submergedObs);
+    const obsId = finObs !== 'none' ? finObs : submergedObs;
+    const found = SUBMERGED_TRAY_OBSERVATIONS.find(o => o.id === obsId);
     return found ? {
       id: found.id,
       label: found.label,
@@ -438,7 +594,8 @@ export default function FeedCalculator({
       guidance: found.action,
       guidance_mr: found.action_mr
     } : null;
-  }, [observationMethod, floatingObs, submergedObs, fodderObs]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [observationMethod, floatingObs, submergedObs, fodderObs, selectedSession, sessionObservations, applyObsToAllSessions, isCrustacean, isVannamei, isFreshwaterPrawn]);
 
   // Keep Confirmed Feeding Quantity synchronized if farmer hasn't manually overridden it
   useEffect(() => {
@@ -538,6 +695,8 @@ export default function FeedCalculator({
     setIsChemicalTreatment(false);
     setTrayObservation('none');
     setCriticalConditions([]);
+    setSessionObservations({});
+    setApplyObsToAllSessions(false);
     setIsConfirmedManuallySet(false);
     setConfirmedFeed('');
     setActualFeed('');
@@ -559,6 +718,8 @@ export default function FeedCalculator({
     setFodderObs('none');
     setTrayObservation('none');
     setCriticalConditions([]);
+    setSessionObservations({});
+    setApplyObsToAllSessions(false);
     setIsConfirmedManuallySet(false);
     setConfirmedFeed('');
     setActualFeed('');
@@ -577,6 +738,8 @@ export default function FeedCalculator({
     setSelectedSession('7_am');
     setObservationMethod('vannamei_check_tray');
     setTrayObservation('consumed');
+    setSessionObservations({ '7_am': 'consumed' });
+    setApplyObsToAllSessions(false);
     setCriticalConditions([]);
     setDissolvedOxygen('6.2');
     setIsFishPiping(false);
@@ -599,10 +762,12 @@ export default function FeedCalculator({
     setFeedPrice('55');
     setManualRate('3.5');
     setFeedType('pellet');
-    setSelectedSession('morning');
-    setObservationMethod('submerged_tray');
-    setSubmergedObs('crumbs_under_10_percent');
+    setSelectedSession('7_am');
+    setObservationMethod('prawn_feed_tray');
+    setSubmergedObs('none');
     setTrayObservation('small_remaining');
+    setSessionObservations({});
+    setApplyObsToAllSessions(false);
     setCriticalConditions([]);
     setIsConfirmedManuallySet(false);
     setConfirmedFeed('');
@@ -622,6 +787,8 @@ export default function FeedCalculator({
     setObservationMethod('submerged_tray');
     setTrayObservation('none');
     setCriticalConditions([]);
+    setSessionObservations({});
+    setApplyObsToAllSessions(false);
     setIsConfirmedManuallySet(false);
     setConfirmedFeed('');
     setActualFeed('');
@@ -659,6 +826,8 @@ export default function FeedCalculator({
     setIsChemicalTreatment(false);
     setTrayObservation('none');
     setCriticalConditions([]);
+    setSessionObservations({});
+    setApplyObsToAllSessions(false);
     setConfirmedFeed('');
     setIsConfirmedManuallySet(false);
     setActualFeed('');
@@ -1798,8 +1967,8 @@ export default function FeedCalculator({
                 <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                   {lang === 'mr' ? 'सक्रिय सत्र निवडा (या सत्रासाठी खाद्य मोजा):' : 'Select Active Feeding Session:'}
                 </label>
-                <div className={`grid gap-2 ${isVannamei || (currentSpeciesObj.id === 'tilapia' && isExtendedTilapiaSchedule) ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2'}`}>
-                  {isVannamei ? (
+                <div className={`grid gap-2 ${isCrustacean || (currentSpeciesObj.id === 'tilapia' && isExtendedTilapiaSchedule) ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2'}`}>
+                  {isCrustacean ? (
                     VANNAMEI_SESSIONS.map((sess) => (
                       <button
                         key={sess.id}
@@ -1938,6 +2107,31 @@ export default function FeedCalculator({
 
               {/* Observation Method Selector */}
               <div>
+                {/* "Apply same observation to all sessions" checkbox */}
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer mb-2 p-2 bg-teal-50 rounded-xl border border-teal-200">
+                  <input
+                    type="checkbox"
+                    checked={applyObsToAllSessions}
+                    onChange={e => {
+                      setApplyObsToAllSessions(e.target.checked);
+                      if (e.target.checked) {
+                        // When turning on, propagate selectedSession's obs to all sessions
+                        const currentObs = sessionObservations[selectedSession] || 'none';
+                        const isCrustacean = isVannamei || isFreshwaterPrawn;
+                        const allSessions = isCrustacean ? VANNAMEI_SESSIONS.map(s => s.id) : DEFAULT_SESSIONS.map(s => s.id);
+                        const newMap = {};
+                        allSessions.forEach(s => { newMap[s] = currentObs; });
+                        setSessionObservations(newMap);
+                      }
+                    }}
+                    className="h-4 w-4 rounded border-teal-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  <span>
+                    {lang === 'mr'
+                      ? 'सर्व सत्रांना हेच निरीक्षण लागू करा'
+                      : 'Apply the same observation to all sessions'}
+                  </span>
+                </label>
                 <label htmlFor="obsMethodSelect" className="block text-xs font-bold text-slate-800 mb-1">
                   {lang === 'mr' ? 'निरीक्षण पद्धत:' : 'Monitoring Method:'}
                 </label>
@@ -1970,8 +2164,8 @@ export default function FeedCalculator({
                   </label>
                   <select
                     id="floatingObsSelect"
-                    value={floatingObs}
-                    onChange={(e) => setFloatingObs(e.target.value)}
+                    value={sessionObservations[selectedSession] || floatingObs}
+                    onChange={(e) => { setFloatingObs(e.target.value); setSessionObs(selectedSession, e.target.value); }}
                     className="w-full h-11 px-3 rounded-xl bg-white border border-teal-300 text-slate-900 font-bold text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                   >
                     <option value="none">{lang === 'mr' ? '-- निरीक्षण निवडा --' : '-- Select Observation --'}</option>
@@ -2007,8 +2201,8 @@ export default function FeedCalculator({
                   </label>
                   <select
                     id="submergedObsSelect"
-                    value={submergedObs}
-                    onChange={(e) => setSubmergedObs(e.target.value)}
+                    value={sessionObservations[selectedSession] || submergedObs}
+                    onChange={(e) => { setSubmergedObs(e.target.value); setSessionObs(selectedSession, e.target.value); }}
                     className="w-full h-11 px-3 rounded-xl bg-white border border-teal-300 text-slate-900 font-bold text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                   >
                     <option value="none">{lang === 'mr' ? '-- निरीक्षण निवडा --' : '-- Select Observation --'}</option>
@@ -2071,8 +2265,8 @@ export default function FeedCalculator({
                   </label>
                   <select
                     id="fodderObsSelect"
-                    value={fodderObs}
-                    onChange={(e) => setFodderObs(e.target.value)}
+                    value={sessionObservations[selectedSession] || fodderObs}
+                    onChange={(e) => { setFodderObs(e.target.value); setSessionObs(selectedSession, e.target.value); }}
                     className="w-full h-11 px-3 rounded-xl bg-white border border-emerald-300 text-slate-900 font-bold text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value="none">{lang === 'mr' ? '-- निरीक्षण निवडा --' : '-- Select Observation --'}</option>
@@ -2187,8 +2381,11 @@ export default function FeedCalculator({
                 </label>
                 <select
                   id="traySelect"
-                  value={trayObservation}
-                  onChange={(e) => setTrayObservation(e.target.value)}
+                  value={sessionObservations[selectedSession] || trayObservation}
+                  onChange={(e) => {
+                    setTrayObservation(e.target.value);
+                    setSessionObs(selectedSession, e.target.value);
+                  }}
                   className="w-full h-10 px-3 rounded-xl bg-white border border-slate-300 text-slate-900 font-semibold text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 cursor-pointer"
                 >
                   {FEEDING_TRAY_OBSERVATIONS.map((obs) => (
@@ -2447,28 +2644,64 @@ export default function FeedCalculator({
                 </div>
 
                 {/* 2. Feeding Sessions Breakdown */}
-                {isVannamei ? (
+                {isCrustacean ? (
                   <div className="space-y-1.5">
                     <span className="text-[11px] font-bold text-teal-200 block uppercase tracking-wider">
-                      {lang === 'mr' ? 'व्हॅनामेई ४ दैनिक सत्रे (प्रत्येकी २५%):' : 'Vannamei 4 Daily Sessions (25% each):'}
+                      {lang === 'mr' ? 'कोळंबी ४ दैनिक सत्रे (प्रत्येकी २५%):' : (isVannamei ? 'Vannamei 4 Daily Sessions (25% each):' : 'Crustacean 4 Daily Sessions (25% each):')}
                     </span>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {VANNAMEI_SESSIONS.map((sess) => {
-                        const sessKg = (calculationResult.calculatedFeed || calculationResult.dailyFeed || 0) * 0.25;
-                        const trayG = vannameiTrayCalc ? Math.round(sessKg * vannameiTrayCalc.trayRatePerKg) : 0;
+                        const sd = perSessionData[sess.id] || {};
                         const isCurrent = selectedSession === sess.id;
                         return (
                           <div
                             key={sess.id}
-                            className={`p-2.5 rounded-xl border text-center transition-all ${
+                            onClick={() => setSelectedSession(sess.id)}
+                            className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer ${
                               isCurrent
                                 ? 'bg-amber-400/20 border-amber-300 text-amber-200 shadow-xs'
-                                : 'bg-white/5 border-white/10 text-white'
+                                : 'bg-white/5 border-white/10 text-white hover:bg-white/10'
                             }`}
                           >
                             <span className="block text-[11px] font-bold text-teal-200">{sess.time}</span>
-                            <span className="block text-sm font-extrabold">{formatDisplayNumber(sessKg, 2)} kg</span>
-                            <span className="block text-[10px] text-amber-300">Tray: {trayG}g</span>
+                            {/* Per-session observation selector */}
+                            <select
+                              value={sd.obsId || 'none'}
+                              onClick={e => e.stopPropagation()}
+                              onChange={e => setSessionObs(sess.id, e.target.value, true)}
+                              className="w-full text-[10px] rounded-lg bg-white/10 border border-white/20 text-white mt-1 cursor-pointer py-0.5 px-1"
+                              title={lang === 'mr' ? 'या सत्रासाठी निरीक्षण निवडा' : 'Select observation for this session'}
+                            >
+                              {FEEDING_TRAY_OBSERVATIONS.map(o => (
+                                <option key={o.id} value={o.id} className="text-slate-900 bg-white">
+                                  {lang === 'mr' ? o.label_mr : o.label}
+                                </option>
+                              ))}
+                            </select>
+                            {/* Baseline */}
+                            <span className="block text-[10px] text-teal-300 mt-1">
+                              {lang === 'mr' ? 'आधार:' : 'Base:'} {formatDisplayNumber(sd.baseKg, 2)} kg
+                            </span>
+                            {/* Adjustment */}
+                            {sd.adjPct !== 0 && sd.obsData && (
+                              <span className={`block text-[10px] font-bold ${sd.adjPct > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                {sd.adjPct > 0 ? '+' : ''}{sd.adjPct}%
+                              </span>
+                            )}
+                            {/* Final feed */}
+                            <span className="block text-sm font-extrabold mt-0.5">
+                              {formatDisplayNumber(sd.finalKg, 2)} kg
+                            </span>
+                            {/* Proposed Action */}
+                            {sd.obsAction && sd.obsData && (
+                              <span className="block text-[10px] text-amber-200 leading-tight mt-0.5">{sd.obsAction}</span>
+                            )}
+                            {/* Check Tray */}
+                            {sd.trayCalc && sd.trayCalc.isValid && (
+                              <span className="block text-[10px] text-orange-300 font-bold mt-0.5">
+                                🫙 {sd.trayCalc.trayFeedG}g
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -2477,27 +2710,113 @@ export default function FeedCalculator({
                 ) : (
                   <div className="grid grid-cols-2 gap-3">
                     {/* Morning Feed */}
-                    <div className="bg-white/5 rounded-2xl p-3 sm:p-4 border border-white/10">
+                    <div
+                      onClick={() => setSelectedSession('morning')}
+                      className={`bg-white/5 rounded-2xl p-3 sm:p-4 border transition-all cursor-pointer ${selectedSession === 'morning' ? 'border-amber-300/60 bg-amber-400/10' : 'border-white/10 hover:bg-white/10'}`}
+                    >
                       <div className="flex items-center gap-1.5 text-xs text-amber-200 font-semibold mb-1">
                         <Sun className="w-4 h-4 text-amber-300" />
                         <span>{t.calculator.morningFeed}</span>
                       </div>
-                      <div className="text-xl sm:text-2xl font-bold text-white">
-                        {formatDisplayNumber(calculationResult.morningFeed, 2)} <span className="text-xs font-normal text-teal-200">kg</span>
-                      </div>
                       <span className="text-[10px] text-teal-300">7:00 – 8:00 AM</span>
+                      {(() => {
+                        const obsArr = observationMethod === 'floating_feed' ? FLOATING_FEED_OBSERVATIONS
+                          : observationMethod === 'green_fodder_frame' ? GREEN_FODDER_OBSERVATIONS
+                          : SUBMERGED_TRAY_OBSERVATIONS;
+                        const morningObsId = finfishSessionData?.morning?.obsId || 'none';
+                        const morningData = finfishSessionData?.morning || {};
+                        return (
+                          <div className="mt-2 space-y-1">
+                            {/* Per-session observation selector */}
+                            <select
+                              value={morningObsId}
+                              onClick={e => e.stopPropagation()}
+                              onChange={e => setSessionObs('morning', e.target.value, true)}
+                              className="w-full text-[10px] rounded-lg bg-white/10 border border-white/20 text-white cursor-pointer py-0.5 px-1"
+                            >
+                              <option value="none" className="text-slate-900 bg-white">{lang === 'mr' ? '-- निरीक्षण निवडा --' : '-- Select Observation --'}</option>
+                              {obsArr.map(o => (
+                                <option key={o.id} value={o.id} className="text-slate-900 bg-white">
+                                  {lang === 'mr' ? o.label_mr : o.label}
+                                </option>
+                              ))}
+                            </select>
+                            {/* Baseline */}
+                            <span className="block text-[10px] text-teal-300 mt-1">
+                              {lang === 'mr' ? 'आधार:' : 'Base:'} {formatDisplayNumber(morningData.baseKg ?? calculationResult.morningFeed, 2)} kg
+                            </span>
+                            {/* Adjustment */}
+                            {morningData.adjPct !== 0 && (
+                              <span className={`block text-[10px] font-bold ${morningData.adjPct > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                {morningData.adjPct > 0 ? '+' : ''}{morningData.adjPct}%
+                              </span>
+                            )}
+                            {/* Final feed */}
+                            <span className="block text-sm font-extrabold mt-0.5 text-white">
+                              {formatDisplayNumber(morningData.finalKg ?? calculationResult.morningFeed, 2)} kg
+                            </span>
+                            {/* Proposed Action */}
+                            {morningData.action && (
+                              <span className="block text-[10px] text-amber-200 leading-tight mt-0.5">{morningData.action}</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Evening Feed */}
-                    <div className="bg-white/5 rounded-2xl p-3 sm:p-4 border border-white/10">
+                    <div
+                      onClick={() => setSelectedSession('evening')}
+                      className={`bg-white/5 rounded-2xl p-3 sm:p-4 border transition-all cursor-pointer ${selectedSession === 'evening' ? 'border-sky-300/60 bg-sky-400/10' : 'border-white/10 hover:bg-white/10'}`}
+                    >
                       <div className="flex items-center gap-1.5 text-xs text-sky-200 font-semibold mb-1">
                         <Moon className="w-4 h-4 text-sky-300" />
                         <span>{t.calculator.eveningFeed}</span>
                       </div>
-                      <div className="text-xl sm:text-2xl font-bold text-white">
-                        {formatDisplayNumber(calculationResult.eveningFeed, 2)} <span className="text-xs font-normal text-teal-200">kg</span>
-                      </div>
                       <span className="text-[10px] text-teal-300">4:00 – 5:00 PM</span>
+                      {(() => {
+                        const obsArr = observationMethod === 'floating_feed' ? FLOATING_FEED_OBSERVATIONS
+                          : observationMethod === 'green_fodder_frame' ? GREEN_FODDER_OBSERVATIONS
+                          : SUBMERGED_TRAY_OBSERVATIONS;
+                        const eveningObsId = finfishSessionData?.evening?.obsId || 'none';
+                        const eveningData = finfishSessionData?.evening || {};
+                        return (
+                          <div className="mt-2 space-y-1">
+                            {/* Per-session observation selector */}
+                            <select
+                              value={eveningObsId}
+                              onClick={e => e.stopPropagation()}
+                              onChange={e => setSessionObs('evening', e.target.value, true)}
+                              className="w-full text-[10px] rounded-lg bg-white/10 border border-white/20 text-white cursor-pointer py-0.5 px-1"
+                            >
+                              <option value="none" className="text-slate-900 bg-white">{lang === 'mr' ? '-- निरीक्षण निवडा --' : '-- Select Observation --'}</option>
+                              {obsArr.map(o => (
+                                <option key={o.id} value={o.id} className="text-slate-900 bg-white">
+                                  {lang === 'mr' ? o.label_mr : o.label}
+                                </option>
+                              ))}
+                            </select>
+                            {/* Baseline */}
+                            <span className="block text-[10px] text-teal-300 mt-1">
+                              {lang === 'mr' ? 'आधार:' : 'Base:'} {formatDisplayNumber(eveningData.baseKg ?? calculationResult.eveningFeed, 2)} kg
+                            </span>
+                            {/* Adjustment */}
+                            {eveningData.adjPct !== 0 && (
+                              <span className={`block text-[10px] font-bold ${eveningData.adjPct > 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                {eveningData.adjPct > 0 ? '+' : ''}{eveningData.adjPct}%
+                              </span>
+                            )}
+                            {/* Final feed */}
+                            <span className="block text-sm font-extrabold mt-0.5 text-white">
+                              {formatDisplayNumber(eveningData.finalKg ?? calculationResult.eveningFeed, 2)} kg
+                            </span>
+                            {/* Proposed Action */}
+                            {eveningData.action && (
+                              <span className="block text-[10px] text-amber-200 leading-tight mt-0.5">{eveningData.action}</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}

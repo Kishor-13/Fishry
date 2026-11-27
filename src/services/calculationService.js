@@ -1375,9 +1375,34 @@ export function lookupPreviousSessionObservation(feedHistory = [], { pondId = nu
 
 /**
  * ==============================================================================
+ * APPLY CURRENT SESSION OBSERVATION TO BASELINE FEED (Bug Fix 1)
+ * Applies an observation's adjustment rule directly to the current session's
+ * baseline quantity. This is called for the CURRENT session being calculated,
+ * NOT deferred to a future session.
+ * Rules: apply exactly once to the original baseline; never compound.
+ * ==============================================================================
+ */
+export function applyObservationAdjustment(sessionBaselineKg, observationAdj) {
+  const baseline = Number(sessionBaselineKg) || 0;
+  if (!observationAdj || baseline <= 0) return { adjustedFeed: baseline, adjustmentPercent: 0 };
+
+  const adj = Number(observationAdj) || 0;
+  if (isNaN(adj) || adj === 0) return { adjustedFeed: baseline, adjustmentPercent: 0 };
+
+  if (adj <= -100) {
+    return { adjustedFeed: 0, adjustmentPercent: -100 };
+  }
+
+  const adjusted = Number((baseline * (1 + adj / 100)).toFixed(3));
+  return { adjustedFeed: Math.max(0, adjusted), adjustmentPercent: adj };
+}
+
+/**
+ * ==============================================================================
  * SESSION FEED PLAN CALCULATION (Section 5)
  * Combines calculated daily baseline, session ratio, previous session observation,
  * and environmental overrides under the strict safety hierarchy.
+ * Also accepts a currentObservation for the current session (Bug Fix 1).
  * Never allows session increase to exceed daily requirement.
  * Does not silently increase other session to compensate.
  * ==============================================================================
@@ -1387,10 +1412,11 @@ export function calculateSessionFeedPlan({
   dailyBaseFeed = null,
   sessionKey = 'morning',
   session = null,
-  sessionSplitPercent = 50,
+  sessionSplitPercent = null,
   previousSessionObservation = null,
   previousObservation = null,
   environmentalOverride = null,
+  currentObservation = null,
   species = '',
   speciesId = '',
 }) {
@@ -1399,14 +1425,27 @@ export function calculateSessionFeedPlan({
   const prevObs = previousSessionObservation || previousObservation || null;
   const env = environmentalOverride || null;
 
-  const ratio = (Number(sessionSplitPercent) || 50) / 100;
+  let splitPct = sessionSplitPercent;
+  if (splitPct === null || splitPct === undefined) {
+    if (
+      ['7_am', '11_am', '4_pm', '8_pm', 'session_1', 'session_2', 'session_3', 'session_4'].includes(sessKey) ||
+      speciesId === 'vannamei' || speciesId === 'freshwater_prawn' ||
+      species.toLowerCase().includes('vannamei') || species.toLowerCase().includes('prawn')
+    ) {
+      splitPct = 25;
+    } else {
+      splitPct = 50;
+    }
+  }
+
+  const ratio = (Number(splitPct) || 50) / 100;
   const sessionBaseline = Number((dailyBase * ratio).toFixed(3));
 
   let proposedSessionFeed = sessionBaseline;
   let activeAdjustmentPercent = 0;
   let ruleSource = 'CALCULATED_BASELINE';
-  let explanation = `Session Baseline: ${sessionBaseline} kg (${sessionSplitPercent}% of daily ${dailyBase} kg)`;
-  let explanation_mr = `सत्राचे मूळ प्रमाण: ${sessionBaseline} किलो (दैनिक ${dailyBase} किलोच्या ${sessionSplitPercent}%)`;
+  let explanation = `Session Baseline: ${sessionBaseline} kg (${splitPct}% of daily ${dailyBase} kg)`;
+  let explanation_mr = `सत्राचे मूळ प्रमाण: ${sessionBaseline} किलो (दैनिक ${dailyBase} किलोच्या ${splitPct}%)`;
   let hierarchyApplied = 4; // Level 4 default
 
   // 1. Check Environmental Overrides (Hierarchy Level 1 & 2 & 3)
@@ -1439,8 +1478,45 @@ export function calculateSessionFeedPlan({
     }
   }
 
-  // 2. If no critical environmental stop, apply previous matching session observation (Hierarchy Level 4)
-  if (hierarchyApplied >= 3 && prevObs && (prevObs.proposed_adjustment_percent !== undefined || prevObs.adjustmentPercent !== undefined)) {
+  // 2. Apply current session observation (Bug Fix 1 - applies to THIS session, not deferred)
+  // Current observation takes precedence over previous session observation
+  // Environmental critical stops override everything.
+  if (hierarchyApplied > 1 && currentObservation) {
+    const obsAdj = Number(
+      currentObservation.adjustmentPercent !== undefined
+        ? currentObservation.adjustmentPercent
+        : (currentObservation.proposed_adjustment !== undefined ? currentObservation.proposed_adjustment : 0)
+    );
+    if (!isNaN(obsAdj) && obsAdj !== 0) {
+      // Apply observation to baseline (never to already-adjusted quantity)
+      const { adjustedFeed } = applyObservationAdjustment(sessionBaseline, obsAdj);
+      // If environmental reduction is also active, pick the more conservative result
+      if (hierarchyApplied === 3 && activeAdjustmentPercent < 0) {
+        // Keep whichever gives less feed (more conservative)
+        if (adjustedFeed < proposedSessionFeed) {
+          proposedSessionFeed = adjustedFeed;
+          activeAdjustmentPercent = obsAdj;
+          ruleSource = 'CURRENT_SESSION_OBSERVATION';
+          explanation = `Current session observation (${obsAdj}%) applied to baseline ${sessionBaseline} kg.`;
+          explanation_mr = `सध्याच्या सत्राचे निरीक्षण (${obsAdj}%) मूळ ${sessionBaseline} किलोवर लागू केले.`;
+          hierarchyApplied = 4;
+        }
+      } else {
+        // Apply observation adjustment to the baseline
+        proposedSessionFeed = adjustedFeed;
+        // Safety cap: never allow an increase to exceed daily requirement
+        if (proposedSessionFeed > dailyBase) {
+          proposedSessionFeed = dailyBase;
+        }
+        activeAdjustmentPercent = obsAdj;
+        ruleSource = 'CURRENT_SESSION_OBSERVATION';
+        explanation = `Current session observation (${obsAdj > 0 ? '+' : ''}${obsAdj}%) applied to session baseline of ${sessionBaseline} kg → ${proposedSessionFeed} kg.`;
+        explanation_mr = `सध्याच्या सत्राचे निरीक्षण (${obsAdj > 0 ? '+' : ''}${obsAdj}%) सत्राच्या मूळ ${sessionBaseline} किलोवर लागू → ${proposedSessionFeed} किलो.`;
+        hierarchyApplied = 4;
+      }
+    }
+  } else if (hierarchyApplied >= 3 && prevObs && !currentObservation && (prevObs.proposed_adjustment_percent !== undefined || prevObs.adjustmentPercent !== undefined)) {
+    // 3. Fall back to previous matching session observation (Hierarchy Level 4) only if no current obs
     const obsAdj = Number(prevObs.proposed_adjustment_percent !== undefined ? prevObs.proposed_adjustment_percent : prevObs.adjustmentPercent);
     if (!isNaN(obsAdj) && obsAdj !== 0) {
       if (hierarchyApplied === 3 && activeAdjustmentPercent < 0) {
@@ -1475,6 +1551,14 @@ export function calculateSessionFeedPlan({
     }
   }
 
+  const hierarchyNames = {
+    1: 'Critical Environmental Stop',
+    2: 'Carp Cold Maintenance',
+    3: 'Environmental Override',
+    4: 'Session Observation Priority',
+  };
+  const hierarchyName = hierarchyNames[hierarchyApplied] || 'Fishry Base';
+
   return {
     sessionKey: sessKey,
     session: sessKey,
@@ -1486,7 +1570,10 @@ export function calculateSessionFeedPlan({
     ruleSource,
     explanation,
     explanation_mr,
+    reason: explanation,
+    reason_mr: explanation_mr,
     hierarchyApplied,
+    hierarchyName,
     precedenceLevel: hierarchyApplied,
     dailyCalculatedCap: dailyBase,
   };
