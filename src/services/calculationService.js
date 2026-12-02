@@ -58,6 +58,7 @@ export function calculateFeed(input, ruleOverride = null) {
     survivingFish: 0,
     biomass: 0,
     feedingRate: null,
+    recommendedRate: null,
     dailyFeed: 0,
     calculatedFeed: 0, // Feature 3: Calculated Feed Required
     morningFeed: 0,
@@ -154,27 +155,30 @@ export function calculateFeed(input, ruleOverride = null) {
     }
 
     const ageDays = Number(cultureAge);
-    if (ageDays < 1 || ageDays > 120) {
-      output.specialStatus = 'NO_RULE';
-      output.message = `Reference feeding rate unavailable: Culture age (${ageDays} days) falls outside the reference table (1–120 days). Enter a verified farm protocol rate.`;
-      output.message_mr = `संदर्भ खाद्य दर उपलब्ध नाही: संवर्धन वय (${ageDays} दिवस) संदर्भ तक्त्याबाहेर (१–१२० दिवस) आहे. प्रमाणित संवर्धन दर स्वतः भरा.`;
-      return output;
-    }
-
-    const scheduleItem = VANNAMEI_FEEDING_SCHEDULE.find((item) => ageDays >= item.min_day && ageDays <= item.max_day);
-    if (!scheduleItem) {
-      output.specialStatus = 'NO_RULE';
-      output.message = `Reference feeding rate unavailable for day ${ageDays}.`;
-      output.message_mr = `दिवस ${ageDays} साठी संदर्भ दर उपलब्ध नाही.`;
-      return output;
-    }
+    const hasManualRate = manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0;
+    const scheduleItem = (ageDays >= 1 && ageDays <= 120)
+      ? VANNAMEI_FEEDING_SCHEDULE.find((item) => ageDays >= item.min_day && ageDays <= item.max_day)
+      : null;
 
     // Determine average weight
     let effectiveWeight = numWeight;
     if (!effectiveWeight || isNaN(effectiveWeight) || effectiveWeight <= 0) {
-      if (!scheduleItem.is_range && scheduleItem.ref_weight) {
+      if (scheduleItem && !scheduleItem.is_range && scheduleItem.ref_weight) {
         effectiveWeight = scheduleItem.ref_weight;
       } else {
+        if (ageDays < 1 || ageDays > 120) {
+          if (!hasManualRate) {
+            output.specialStatus = 'NO_RULE';
+            output.requiresManualRate = true;
+            output.message = 'Automatic feeding rate unavailable for this culture age. Please enter a feeding rate manually.';
+            output.message_mr = 'या संवर्धन वयासाठी स्वयंचलित खाद्य दर उपलब्ध नाही. कृपया खाद्य दर स्वतः भरा.';
+            return output;
+          }
+          output.isIncomplete = true;
+          output.message = 'Average shrimp weight in grams is required.';
+          output.message_mr = 'कोळंबीचे सरासरी वजन (ग्रॅम) आवश्यक आहे.';
+          return output;
+        }
         output.isIncomplete = true;
         output.message = `Average shrimp weight in grams is required for culture days 1–7 (Reference range: 0.02–0.4 g).`;
         output.message_mr = `१–७ दिवसांसाठी सरासरी वजन (ग्रॅम) आवश्यक आहे (संदर्भ श्रेणी: ०.०२–०.४ ग्रॅम).`;
@@ -192,20 +196,34 @@ export function calculateFeed(input, ruleOverride = null) {
     output.biomassFormulaStr = `Surviving: ${survivingShrimp.toLocaleString()} shrimp | Biomass: ${biomass.toFixed(2)} kg`;
     output.biomassFormulaStr_mr = `जिवंत: ${survivingShrimp.toLocaleString()} कोळंबी | बायोमास: ${biomass.toFixed(2)} किलो`;
 
-    // Reference feeding rate determination
+    // Beyond 1–120 days (or no schedule item): allow manual rate entry cleanly (Part 1.2)
     let effectiveRate = null;
-    if (scheduleItem.is_range) {
+    if (ageDays < 1 || ageDays > 120 || !scheduleItem) {
+      output.recommendedRate = null;
+      output.specialStatus = 'NO_RULE';
+      if (!hasManualRate) {
+        output.requiresManualRate = true;
+        output.message = 'Automatic feeding rate unavailable for this culture age. Please enter a feeding rate manually.';
+        output.message_mr = 'या संवर्धन वयासाठी स्वयंचलित खाद्य दर उपलब्ध नाही. कृपया खाद्य दर स्वतः भरा.';
+        return output;
+      }
+      effectiveRate = Number(manualRate);
+      output.rateSource = 'FARMER_ENTERED';
+      output.feedingMode = 'MANUAL';
+      output.ruleExplanation = `Vannamei Day ${ageDays} (>120 days): Automatic feeding rate unavailable. Farmer-entered feeding rate: ${effectiveRate}% BW/day.`;
+      output.ruleExplanation_mr = `व्हॅनामेई दिवस ${ageDays} (>१२० दिवस): स्वयंचलित खाद्य दर उपलब्ध नाही. शेतकऱ्याने भरलेला दर: ${effectiveRate}% बायोमास/दिवस.`;
+    } else if (scheduleItem.is_range) {
       // Days 1–7: Range 60–35% BW/day. Never silently convert to fixed arbitrary percentage.
       output.applicableRange = { min: scheduleItem.rate_min, max: scheduleItem.rate_max };
-      const numManual = Number(manualRate);
-      if (!manualRate || isNaN(numManual) || numManual <= 0) {
+      output.recommendedRate = null;
+      if (!hasManualRate) {
         output.isIncomplete = true;
         output.requiresManualRate = true;
         output.message = 'Culture days 1–7 reference rate is 60–35% body weight/day. Please confirm or enter your feeding rate within or according to this reference.';
         output.message_mr = '१–७ दिवसांसाठी संदर्भ दर ६०–३५% बायोमास/दिवस आहे. कृपया या संदर्भानुसार दर निवडा किंवा निश्चित करा.';
         return output;
       }
-      effectiveRate = numManual;
+      effectiveRate = Number(manualRate);
       output.rateSource = 'FARMER_ENTERED';
       output.feedingMode = 'MANUAL';
       output.ruleExplanation = `Vannamei Days ${scheduleItem.min_day}–${scheduleItem.max_day} (Ref range: 60–35% BW/day) → Confirmed Rate: ${effectiveRate}% (Reference guidance)`;
@@ -213,7 +231,8 @@ export function calculateFeed(input, ruleOverride = null) {
     } else {
       // Days 8–120: Specific reference rate
       output.applicableRange = { min: scheduleItem.rate, max: scheduleItem.rate };
-      if (manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0) {
+      output.recommendedRate = scheduleItem.rate;
+      if (hasManualRate) {
         effectiveRate = Number(manualRate);
         output.rateSource = 'FARMER_ENTERED';
         output.feedingMode = 'MANUAL';
@@ -704,11 +723,15 @@ export function calculateFeed(input, ruleOverride = null) {
 
     const periodConfig = IMC_REARING_PERIODS.find((p) => p.id === activePeriod) || IMC_REARING_PERIODS[0];
     output.applicableRange = { min: periodConfig.rate_min, max: periodConfig.rate_max };
+    output.recommendedRate = periodConfig.default_rate;
 
     // Select rate: user entered or reference default
-    const numManualRate = (manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0)
-      ? Number(manualRate)
-      : periodConfig.default_rate;
+    const hasManualRate = manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0;
+    const numManualRate = hasManualRate ? Number(manualRate) : periodConfig.default_rate;
+    if (hasManualRate) {
+      output.feedingMode = 'MANUAL';
+      output.rateSource = 'FARMER_ENTERED';
+    }
 
     output.feedingRate = numManualRate;
     output.ruleExplanation = `${species} → Rearing (${periodConfig.label}): ${periodConfig.rate_min}–${periodConfig.rate_max}% BW/day (Selected: ${numManualRate}%)`;
@@ -745,11 +768,15 @@ export function calculateFeed(input, ruleOverride = null) {
 
     const phaseConfig = IMC_GROWOUT_PHASES.find((p) => p.id === activePhase) || IMC_GROWOUT_PHASES[0];
     output.applicableRange = { min: phaseConfig.rate_min, max: phaseConfig.rate_max };
+    output.recommendedRate = phaseConfig.default_rate;
 
     // Select rate: user entered or reference default
-    const numManualRate = (manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0)
-      ? Number(manualRate)
-      : phaseConfig.default_rate;
+    const hasManualRate = manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0;
+    const numManualRate = hasManualRate ? Number(manualRate) : phaseConfig.default_rate;
+    if (hasManualRate) {
+      output.feedingMode = 'MANUAL';
+      output.rateSource = 'FARMER_ENTERED';
+    }
 
     output.feedingRate = numManualRate;
     output.ruleExplanation = `${species} → Grow-out (${phaseConfig.label}): ${phaseConfig.rate_min}–${phaseConfig.rate_max}% BW/day (Selected: ${numManualRate}%)`;
@@ -780,8 +807,29 @@ export function calculateFeed(input, ruleOverride = null) {
   output.selectedRule = matchedRule;
   output.rule = matchedRule; // Alias for backward compatibility
 
+  const hasManualFallback = manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0;
+
   if (!matchedRule) {
+    if (hasManualFallback) {
+      const mRate = Number(manualRate);
+      output.recommendedRate = null;
+      output.feedingRate = mRate;
+      output.feedingMode = 'MANUAL';
+      output.rateSource = 'FARMER_ENTERED';
+      output.ruleExplanation = `${species} (${cultureStage}): No automatic rule available. Using farmer-entered manual rate: ${mRate}% BW/day.`;
+      output.ruleExplanation_mr = `${species} (${cultureStage}): स्वयंचलित नियम उपलब्ध नाही. शेतकऱ्याने भरलेला मॅन्युअल दर: ${mRate}% बायोमास/दिवस.`;
+      const dailyFeed = calculateDailyFeed(biomass, mRate);
+      output.dailyFeed = dailyFeed;
+      output.calculatedFeed = dailyFeed;
+      output.morningFeed = calculateMorningFeed(dailyFeed);
+      output.eveningFeed = calculateEveningFeed(dailyFeed);
+      output.feedCost = calculateFeedCost(dailyFeed, numPrice);
+      output.dailyFeedCost = output.feedCost;
+      output.isValid = true;
+      return output;
+    }
     output.specialStatus = 'NO_RULE';
+    output.requiresManualRate = true;
     output.message = 'Feeding rate unavailable: No verified predefined feeding rule is available for this species/stage/weight combination.';
     output.message_mr = 'खाद्य दर उपलब्ध नाही: या जात/अवस्था/वजन संयोजनासाठी प्रमाणित स्वयंचलित खाद्य दर उपलब्ध नाही.';
     return output;
@@ -789,6 +837,7 @@ export function calculateFeed(input, ruleOverride = null) {
 
   output.feedingMethod = matchedRule.feeding_method;
   output.feedingMode = matchedRule.feeding_mode || 'AUTOMATIC';
+  output.recommendedRate = Number(matchedRule.feeding_rate);
 
   // Tilapia Range handling
   if (spLower === 'tilapia' && matchedRule.rate_min && matchedRule.rate_max) {
@@ -800,7 +849,7 @@ export function calculateFeed(input, ruleOverride = null) {
 
   // Common Carp / Pangasius rate
   let feedingRate = Number(matchedRule.feeding_rate);
-  if (manualRate !== null && manualRate !== '' && !isNaN(Number(manualRate)) && Number(manualRate) > 0) {
+  if (hasManualFallback) {
     feedingRate = Number(manualRate);
     output.feedingMode = 'MANUAL';
     output.rateSource = 'FARMER_ENTERED';
@@ -861,6 +910,7 @@ export function evaluateEnvironmentalOverrides({
   weatherCondition = 'normal', // 'normal' | 'overcast_rain' | 'overcast_heavy_rain'
   handlingCondition = 'none', // 'none' | 'post_handling' | 'recently_netted'
   isChemicalTreatment = false,
+  criticalConditions = [],
 }) {
   const sp = species || speciesId || '';
   const spLower = sp.toLowerCase();
@@ -877,8 +927,11 @@ export function evaluateEnvironmentalOverrides({
 
   const isOvercast = weatherCondition === 'overcast_rain' || weatherCondition === 'overcast_heavy_rain';
   const isPostHandling = handlingCondition === 'post_handling' || handlingCondition === 'recently_netted';
+  const selectedCriticalList = (criticalConditions || [])
+    .map((cid) => VANNAMEI_CRITICAL_CONDITIONS.find((c) => c.id === cid))
+    .filter(Boolean);
 
-  const hasAnyInput = hasDO || hasTemp || isFishPiping || isOvercast || isPostHandling || isChemicalTreatment;
+  const hasAnyInput = hasDO || hasTemp || isFishPiping || isOvercast || isPostHandling || isChemicalTreatment || selectedCriticalList.length > 0;
 
   if (!hasAnyInput) {
     return {
@@ -905,6 +958,34 @@ export function evaluateEnvironmentalOverrides({
   // ==============================================================================
   // HIERARCHY LEVEL 1: CRITICAL DISTRESS OR DANGEROUS ENVIRONMENTAL WARNINGS
   // ==============================================================================
+
+  // Check Vannamei critical stop conditions (reduction_percent >= 100) at Level 1
+  const criticalStopCond = selectedCriticalList.find((c) => c.reduction_percent >= 100);
+  if (criticalStopCond) {
+    activeConditions.push({
+      id: criticalStopCond.id,
+      level: 1,
+      label: criticalStopCond.label,
+      label_mr: criticalStopCond.label_mr,
+      reductionPercent: criticalStopCond.reduction_percent,
+    });
+    return {
+      hasData: true,
+      hasOverride: true,
+      isOverrideApplied: true,
+      isCritical: true,
+      hierarchyLevel: 1,
+      action: criticalStopCond.action || 'STOP_MEAL',
+      reductionPercent: 100,
+      adjustmentPercent: -100,
+      code: criticalStopCond.id.toUpperCase(),
+      reason: `Critical pond condition (${criticalStopCond.label}): ${criticalStopCond.guidance}`,
+      reason_mr: `गंभीर तळे परिस्थिती (${criticalStopCond.label_mr}): ${criticalStopCond.guidance_mr}`,
+      activeConditions,
+      warnings: [criticalStopCond.guidance],
+      warnings_mr: [criticalStopCond.guidance_mr],
+    };
+  }
 
   // 1.1 Fish gasping / piping at surface
   if (isFishPiping) {
@@ -1207,6 +1288,24 @@ export function evaluateEnvironmentalOverrides({
     warnings_mr.push('उपचार उपवास संदर्भ: औषध किंवा रसायन उपचाराच्या वेळी खाद्य न दिल्यास पाणी खराब होत नाही. तज्ज्ञ सल्लागाराशी चर्चा करून अंतिम निर्णय घ्या.');
   }
 
+  // 3.9 Remaining Vannamei critical pond conditions (non-100% reductions, e.g., moulting, algal bloom, water exchange)
+  selectedCriticalList.forEach((cond) => {
+    if (cond.reduction_percent > 0 && cond.reduction_percent < 100) {
+      activeConditions.push({
+        id: cond.id,
+        level: 3,
+        label: cond.label,
+        label_mr: cond.label_mr,
+        reductionPercent: cond.reduction_percent,
+      });
+      if (cond.reduction_percent > maxReduction) {
+        maxReduction = cond.reduction_percent;
+        primaryReason = `Pond condition (${cond.label}): ${cond.guidance}`;
+        primaryReason_mr = `तळे परिस्थिती (${cond.label_mr}): ${cond.guidance_mr}`;
+      }
+    }
+  });
+
   const hasOverride = maxReduction > 0 || isPostHandling || isChemicalTreatment;
 
   // Return evaluated hierarchy result
@@ -1311,11 +1410,13 @@ export function calculateVannameiCheckTray(sessionFeedKg, averageWeightG) {
   }
 
   // Tray feed (g) = session feed (kg) × tray rate (g/kg)
-  const trayFeedG = Number((feedKg * matchedRate).toFixed(1));
+  const trayFeedExact = feedKg * matchedRate;
+  const trayFeedG = Number(trayFeedExact.toFixed(2));
 
   return {
     isValid: true,
     trayFeedG,
+    trayFeedExact,
     rateGPerKg: matchedRate,
     trayRatePerKg: matchedRate,
     checkingInterval: matchedInterval,
@@ -1399,12 +1500,11 @@ export function applyObservationAdjustment(sessionBaselineKg, observationAdj) {
 
 /**
  * ==============================================================================
- * SESSION FEED PLAN CALCULATION (Section 5)
- * Combines calculated daily baseline, session ratio, previous session observation,
- * and environmental overrides under the strict safety hierarchy.
- * Also accepts a currentObservation for the current session (Bug Fix 1).
- * Never allows session increase to exceed daily requirement.
- * Does not silently increase other session to compensate.
+ * SESSION FEED PLAN CALCULATION (Strict Session Independence — Part 3)
+ * Combines calculated daily baseline, session ratio, current session observation,
+ * and explicitly applied environmental overrides under the safety hierarchy.
+ * NEVER automatically carries over previous-session or previous-day observations.
+ * Preserves full internal float precision; rounds only where display-compatible.
  * ==============================================================================
  */
 export function calculateSessionFeedPlan({
@@ -1413,8 +1513,6 @@ export function calculateSessionFeedPlan({
   sessionKey = 'morning',
   session = null,
   sessionSplitPercent = null,
-  previousSessionObservation = null,
-  previousObservation = null,
   environmentalOverride = null,
   currentObservation = null,
   species = '',
@@ -1422,7 +1520,6 @@ export function calculateSessionFeedPlan({
 }) {
   const dailyBase = Number(dailyBaseFeed !== null ? dailyBaseFeed : dailyCalculatedKg) || 0;
   const sessKey = session || sessionKey || 'morning';
-  const prevObs = previousSessionObservation || previousObservation || null;
   const env = environmentalOverride || null;
 
   let splitPct = sessionSplitPercent;
@@ -1439,48 +1536,53 @@ export function calculateSessionFeedPlan({
   }
 
   const ratio = (Number(splitPct) || 50) / 100;
-  const sessionBaseline = Number((dailyBase * ratio).toFixed(3));
+  const sessionBaselineExact = dailyBase * ratio;
+  const sessionBaseline = Number(sessionBaselineExact.toFixed(3));
 
-  let proposedSessionFeed = sessionBaseline;
+  let proposedSessionFeedExact = sessionBaselineExact;
   let activeAdjustmentPercent = 0;
   let ruleSource = 'CALCULATED_BASELINE';
-  let explanation = `Session Baseline: ${sessionBaseline} kg (${splitPct}% of daily ${dailyBase} kg)`;
-  let explanation_mr = `सत्राचे मूळ प्रमाण: ${sessionBaseline} किलो (दैनिक ${dailyBase} किलोच्या ${splitPct}%)`;
-  let hierarchyApplied = 4; // Level 4 default
+  let explanation = `Session Baseline: ${sessionBaselineExact.toFixed(2)} kg (${splitPct}% of daily ${dailyBase} kg)`;
+  let explanation_mr = `सत्राचे मूळ प्रमाण: ${sessionBaselineExact.toFixed(2)} किलो (दैनिक ${dailyBase} किलोच्या ${splitPct}%)`;
+  let hierarchyApplied = 4;
+  let isEnvAdvisory = false;
 
-  // 1. Check Environmental Overrides (Hierarchy Level 1 & 2 & 3)
+  // 1. Check Explicitly Applied Environmental Overrides (Hierarchy Level 1, 2, 3)
   const hasEnvOverride = env && (env.hasOverride || (env.hasData && env.isOverrideApplied));
   if (hasEnvOverride) {
-    const isCritical = env.isCritical || env.reductionPercent >= 100 || env.adjustmentPercent <= -100;
+    const isCritical = env.isCritical || (env.reductionPercent >= 100 && env.code !== 'HANDLING_FASTING_GUIDANCE' && env.code !== 'TREATMENT_FASTING_GUIDANCE') || env.adjustmentPercent <= -100;
     if (isCritical) {
-      // Level 1: Critical distress stop
-      proposedSessionFeed = 0;
+      proposedSessionFeedExact = 0;
       activeAdjustmentPercent = -100;
       ruleSource = 'CRITICAL_ENVIRONMENTAL_STOP';
       explanation = env.reason || 'Critical environmental condition detected. Stop feeding.';
       explanation_mr = env.reason_mr || 'गंभीर पर्यावरणीय परिस्थिती. खाद्य तात्पुरते थांबवा.';
       hierarchyApplied = 1;
     } else if (env.isCarpMaintenance) {
-      // Level 2: Species-specific carp cold maintenance
+      // Advisory / maintenance diet protocol — preserve advisory distinction without numeric distortion
       ruleSource = 'CARP_COLD_MAINTENANCE';
       explanation = env.reason;
       explanation_mr = env.reason_mr;
       hierarchyApplied = 2;
+      isEnvAdvisory = true;
     } else if ((env.reductionPercent && env.reductionPercent > 0) || (env.adjustmentPercent && env.adjustmentPercent < 0)) {
-      // Level 3: General environmental reduction
       const red = env.reductionPercent || Math.abs(env.adjustmentPercent);
       activeAdjustmentPercent = -red;
-      proposedSessionFeed = Number((sessionBaseline * (1 - red / 100)).toFixed(3));
+      proposedSessionFeedExact = sessionBaselineExact * (1 - red / 100);
       ruleSource = 'ENVIRONMENTAL_OVERRIDE';
-      explanation = `Environmental Override Priority: ${env.reason || ''}`;
-      explanation_mr = `पर्यावरणीय प्राधान्य बदल: ${env.reason_mr || ''}`;
+      explanation = `Environmental Override Applied (-${red}%): ${env.reason || ''}`;
+      explanation_mr = `पर्यावरणीय बदल लागू (-${red}%): ${env.reason_mr || ''}`;
       hierarchyApplied = 3;
+    } else if (env.code === 'HANDLING_FASTING_GUIDANCE' || env.code === 'TREATMENT_FASTING_GUIDANCE') {
+      ruleSource = env.code;
+      explanation = env.reason || (env.warnings && env.warnings[0]) || 'Advisory fasting guidance active.';
+      explanation_mr = env.reason_mr || (env.warnings_mr && env.warnings_mr[0]) || 'उपवास मार्गदर्शन सक्रिय.';
+      hierarchyApplied = 3;
+      isEnvAdvisory = true;
     }
   }
 
-  // 2. Apply current session observation (Bug Fix 1 - applies to THIS session, not deferred)
-  // Current observation takes precedence over previous session observation
-  // Environmental critical stops override everything.
+  // 2. Apply Current Session Real-Time Observation (always computed from sessionBaselineExact, never compounded)
   if (hierarchyApplied > 1 && currentObservation) {
     const obsAdj = Number(
       currentObservation.adjustmentPercent !== undefined
@@ -1488,74 +1590,34 @@ export function calculateSessionFeedPlan({
         : (currentObservation.proposed_adjustment !== undefined ? currentObservation.proposed_adjustment : 0)
     );
     if (!isNaN(obsAdj) && obsAdj !== 0) {
-      // Apply observation to baseline (never to already-adjusted quantity)
-      const { adjustedFeed } = applyObservationAdjustment(sessionBaseline, obsAdj);
-      // If environmental reduction is also active, pick the more conservative result
+      const obsFeedExact = obsAdj <= -100 ? 0 : Math.max(0, sessionBaselineExact * (1 + obsAdj / 100));
       if (hierarchyApplied === 3 && activeAdjustmentPercent < 0) {
-        // Keep whichever gives less feed (more conservative)
-        if (adjustedFeed < proposedSessionFeed) {
-          proposedSessionFeed = adjustedFeed;
+        // Both numeric environmental reduction and observation adjustment exist -> take the more conservative result from baseline
+        if (obsFeedExact < proposedSessionFeedExact) {
+          proposedSessionFeedExact = obsFeedExact;
           activeAdjustmentPercent = obsAdj;
           ruleSource = 'CURRENT_SESSION_OBSERVATION';
-          explanation = `Current session observation (${obsAdj}%) applied to baseline ${sessionBaseline} kg.`;
-          explanation_mr = `सध्याच्या सत्राचे निरीक्षण (${obsAdj}%) मूळ ${sessionBaseline} किलोवर लागू केले.`;
+          explanation = `Session observation (${obsAdj}%) more conservative than environmental override; applied to baseline.`;
+          explanation_mr = `सत्राचे निरीक्षण (${obsAdj}%) पर्यावरणीय बदलापेक्षा अधिक सुरक्षित असल्याने मूळ प्रमाणावर लागू केले.`;
           hierarchyApplied = 4;
         }
       } else {
-        // Apply observation adjustment to the baseline
-        proposedSessionFeed = adjustedFeed;
-        // Safety cap: never allow an increase to exceed daily requirement
-        if (proposedSessionFeed > dailyBase) {
-          proposedSessionFeed = dailyBase;
-        }
+        proposedSessionFeedExact = Math.min(obsFeedExact, dailyBase);
         activeAdjustmentPercent = obsAdj;
         ruleSource = 'CURRENT_SESSION_OBSERVATION';
-        explanation = `Current session observation (${obsAdj > 0 ? '+' : ''}${obsAdj}%) applied to session baseline of ${sessionBaseline} kg → ${proposedSessionFeed} kg.`;
-        explanation_mr = `सध्याच्या सत्राचे निरीक्षण (${obsAdj > 0 ? '+' : ''}${obsAdj}%) सत्राच्या मूळ ${sessionBaseline} किलोवर लागू → ${proposedSessionFeed} किलो.`;
+        explanation = `Session observation (${obsAdj > 0 ? '+' : ''}${obsAdj}%) applied to baseline ${sessionBaselineExact.toFixed(2)} kg.`;
+        explanation_mr = `सत्राचे निरीक्षण (${obsAdj > 0 ? '+' : ''}${obsAdj}%) मूळ ${sessionBaselineExact.toFixed(2)} किलोवर लागू केले.`;
         hierarchyApplied = 4;
-      }
-    }
-  } else if (hierarchyApplied >= 3 && prevObs && !currentObservation && (prevObs.proposed_adjustment_percent !== undefined || prevObs.adjustmentPercent !== undefined)) {
-    // 3. Fall back to previous matching session observation (Hierarchy Level 4) only if no current obs
-    const obsAdj = Number(prevObs.proposed_adjustment_percent !== undefined ? prevObs.proposed_adjustment_percent : prevObs.adjustmentPercent);
-    if (!isNaN(obsAdj) && obsAdj !== 0) {
-      if (hierarchyApplied === 3 && activeAdjustmentPercent < 0) {
-        // Both environmental reduction and observation adjustment present; pick more conservative
-        if (obsAdj < activeAdjustmentPercent) {
-          activeAdjustmentPercent = obsAdj;
-          proposedSessionFeed = obsAdj <= -100 ? 0 : Number((sessionBaseline * (1 + obsAdj / 100)).toFixed(3));
-          ruleSource = 'PREVIOUS_SESSION_OBSERVATION';
-          explanation = `Session Observation Priority: Previous matching ${sessKey} session observation suggested ${obsAdj}% adjustment.`;
-          explanation_mr = `सत्र निरीक्षण प्राधान्य: मागील संबंधित ${sessKey} सत्राच्या निरीक्षणानुसार ${obsAdj}% बदल सुचवला आहे.`;
-          hierarchyApplied = 4;
-        }
-      } else {
-        // Apply session observation
-        activeAdjustmentPercent = obsAdj;
-        hierarchyApplied = 4;
-        if (obsAdj <= -100) {
-          proposedSessionFeed = 0;
-        } else {
-          proposedSessionFeed = Number((sessionBaseline * (1 + obsAdj / 100)).toFixed(3));
-          // Safety cap: Never allow an observation-driven increase to exceed the calculated daily requirement
-          if (proposedSessionFeed > dailyBase) {
-            proposedSessionFeed = dailyBase;
-            explanation += ' (Capped at calculated daily requirement)';
-            explanation_mr += ' (गणना केलेल्या दैनिक कमाल मर्यादेपर्यंत मर्यादित)';
-          }
-        }
-        ruleSource = 'PREVIOUS_SESSION_OBSERVATION';
-        explanation = `Previous ${sessKey} observation suggested ${obsAdj > 0 ? '+' : ''}${obsAdj}% adjustment: ${prevObs.observation_guidance || prevObs.observation || ''}`;
-        explanation_mr = `मागील ${sessKey} सत्र निरीक्षणानुसार ${obsAdj > 0 ? '+' : ''}${obsAdj}% बदल: ${prevObs.observation_guidance_mr || ''}`;
       }
     }
   }
 
+  const proposedSessionFeed = Number(proposedSessionFeedExact.toFixed(3));
   const hierarchyNames = {
     1: 'Critical Environmental Stop',
-    2: 'Carp Cold Maintenance',
-    3: 'Environmental Override',
-    4: 'Session Observation Priority',
+    2: 'Carp Cold Maintenance (Advisory)',
+    3: isEnvAdvisory ? 'Environmental Advisory Guidance' : 'Environmental Override',
+    4: activeAdjustmentPercent !== 0 ? 'Session Observation Applied' : 'Session Baseline',
   };
   const hierarchyName = hierarchyNames[hierarchyApplied] || 'Fishry Base';
 
@@ -1563,10 +1625,13 @@ export function calculateSessionFeedPlan({
     sessionKey: sessKey,
     session: sessKey,
     sessionBaseline,
+    sessionBaselineExact,
     baseSessionFeed: sessionBaseline,
     proposedSessionFeed,
+    proposedSessionFeedExact,
     proposedQuantity: proposedSessionFeed,
     activeAdjustmentPercent,
+    isEnvAdvisory,
     ruleSource,
     explanation,
     explanation_mr,
@@ -1576,6 +1641,160 @@ export function calculateSessionFeedPlan({
     hierarchyName,
     precedenceLevel: hierarchyApplied,
     dailyCalculatedCap: dailyBase,
+  };
+}
+
+/**
+ * Returns the observation option list for a given observation method / crustacean category.
+ */
+export function getObservationOptionsForSpecies({ isCrustacean = false, observationMethod = 'floating_feed' }) {
+  if (isCrustacean) return FEEDING_TRAY_OBSERVATIONS;
+  if (observationMethod === 'floating_feed') return FLOATING_FEED_OBSERVATIONS;
+  if (observationMethod === 'green_fodder_frame') return GREEN_FODDER_OBSERVATIONS;
+  return SUBMERGED_TRAY_OBSERVATIONS;
+}
+
+/**
+ * ==============================================================================
+ * COMPLETE SESSION-WISE SCHEDULE & DAILY FEED SUMMARY CALCULATOR (Parts 2, 3, 4, 5, 6, 7)
+ * Computes all feeding sessions independently from original baselines, applies explicit
+ * environmental overrides (if confirmed), computes Vannamei Check Tray per session,
+ * and returns Final Daily Feed = Sum of all final session feeds.
+ * ==============================================================================
+ */
+export function computeSessionFeedSchedule({
+  dailyBaseFeed = 0,
+  speciesId = '',
+  isCrustacean = false,
+  isVannamei = false,
+  isFreshwaterPrawn = false,
+  averageWeightG = 0,
+  observationMethod = 'submerged_tray',
+  sessionObservations = {},
+  applyObsToAllSessions = false,
+  commonObservationId = 'none',
+  appliedEnvOverride = null, // { active: bool, scope: 'all' | sessionId, evalResult: object }
+  lang = 'en',
+}) {
+  const dailyBase = Number(dailyBaseFeed) || 0;
+  const sessionDefs = isCrustacean ? VANNAMEI_SESSIONS : DEFAULT_SESSIONS;
+  const obsOptions = getObservationOptionsForSpecies({ isCrustacean, observationMethod });
+
+  const sessions = sessionDefs.map((sess) => {
+    const splitPercent = sess.default_percent || (isCrustacean ? 25 : 50);
+    const obsId = sessionObservations[sess.id] || 'none';
+    const obsRecord = obsOptions.find((o) => o.id === obsId) || obsOptions[0];
+
+    let obsAdjPercent = 0;
+    let obsAction = '';
+    let obsRuleText = '';
+    if (obsRecord && obsRecord.id !== 'none') {
+      if (isVannamei) {
+        obsAdjPercent = obsRecord.vannamei_adjustment !== undefined ? obsRecord.vannamei_adjustment : 0;
+        obsAction = lang === 'mr' ? (obsRecord.vannamei_guidance_mr || obsRecord.vannamei_action) : (obsRecord.vannamei_action || obsRecord.action || '');
+        obsRuleText = lang === 'mr' ? obsRecord.vannamei_guidance_mr : obsRecord.vannamei_guidance;
+      } else if (isFreshwaterPrawn) {
+        // Existing invariant: Freshwater Prawn preserves guidance without reusing Vannamei percentages
+        obsAdjPercent = 0;
+        obsAction = lang === 'mr' ? (obsRecord.prawn_guidance_mr || obsRecord.prawn_guidance) : (obsRecord.prawn_guidance || '');
+        obsRuleText = obsAction;
+      } else {
+        obsAdjPercent = obsRecord.adjustmentPercent !== undefined ? obsRecord.adjustmentPercent : 0;
+        obsAction = lang === 'mr' ? (obsRecord.action_mr || obsRecord.action || '') : (obsRecord.action || '');
+        obsRuleText = lang === 'mr' ? (obsRecord.guidance_mr || obsRecord.guidance || '') : (obsRecord.guidance || '');
+      }
+    }
+
+    const envAppliesToSession = Boolean(
+      appliedEnvOverride &&
+      appliedEnvOverride.active &&
+      appliedEnvOverride.evalResult &&
+      appliedEnvOverride.evalResult.hasOverride &&
+      (appliedEnvOverride.scope === 'all' || appliedEnvOverride.scope === sess.id)
+    );
+    const sessionEnvEval = envAppliesToSession ? appliedEnvOverride.evalResult : null;
+
+    const plan = calculateSessionFeedPlan({
+      dailyBaseFeed: dailyBase,
+      speciesId,
+      session: sess.id,
+      sessionSplitPercent: splitPercent,
+      environmentalOverride: sessionEnvEval,
+      currentObservation: obsRecord && obsRecord.id !== 'none'
+        ? { adjustmentPercent: obsAdjPercent, action: obsAction }
+        : null,
+    });
+
+    const checkTray = isVannamei
+      ? calculateVannameiCheckTray(plan.proposedSessionFeedExact, averageWeightG)
+      : null;
+
+    const isUsingCommonObs = Boolean(
+      applyObsToAllSessions &&
+      commonObservationId &&
+      commonObservationId !== 'none' &&
+      obsId === commonObservationId
+    );
+    const isIndividualOverride = Boolean(
+      applyObsToAllSessions &&
+      commonObservationId &&
+      commonObservationId !== 'none' &&
+      obsId !== commonObservationId
+    );
+
+    const proposedActionDisplay = plan.hierarchyApplied <= 3 && sessionEnvEval
+      ? (sessionEnvEval.action || obsAction || 'ENVIRONMENTAL_OVERRIDE')
+      : (obsAction || (plan.activeAdjustmentPercent !== 0 ? `${plan.activeAdjustmentPercent > 0 ? '+' : ''}${plan.activeAdjustmentPercent}%` : 'MAINTAIN'));
+
+    return {
+      id: sess.id,
+      label: lang === 'mr' ? sess.label_mr : sess.label,
+      time: sess.time || sess.default_time || '',
+      splitPercent,
+      baseKgExact: plan.sessionBaselineExact,
+      baseKg: plan.sessionBaseline,
+      finalKgExact: plan.proposedSessionFeedExact,
+      finalKg: plan.proposedSessionFeed,
+      obsId,
+      obsRecord,
+      obsAdjPercent,
+      obsAction,
+      obsRuleText,
+      effectiveAdjPercent: plan.activeAdjustmentPercent,
+      envApplied: envAppliesToSession,
+      envEval: sessionEnvEval,
+      isEnvAdvisory: plan.isEnvAdvisory,
+      hierarchyApplied: plan.hierarchyApplied,
+      hierarchyName: plan.hierarchyName,
+      ruleSource: plan.ruleSource,
+      explanation: lang === 'mr' ? plan.explanation_mr : plan.explanation,
+      proposedAction: proposedActionDisplay,
+      isAdjusted: plan.activeAdjustmentPercent !== 0 || Math.abs(plan.proposedSessionFeedExact - plan.sessionBaselineExact) > 1e-6,
+      isUsingCommonObs,
+      isIndividualOverride,
+      checkTray,
+    };
+  });
+
+  const originalDailyFeedExact = dailyBase;
+  const finalDailyFeedExact = sessions.reduce((sum, s) => sum + s.finalKgExact, 0);
+  const dailyDifferenceExact = finalDailyFeedExact - originalDailyFeedExact;
+  const dailyDifferencePercent = originalDailyFeedExact > 0
+    ? (dailyDifferenceExact / originalDailyFeedExact) * 100
+    : 0;
+  const affectedSessionsCount = sessions.filter((s) => s.isAdjusted).length;
+
+  return {
+    sessions,
+    originalDailyFeedExact,
+    originalDailyFeed: Number(originalDailyFeedExact.toFixed(3)),
+    finalDailyFeedExact,
+    finalDailyFeed: Number(finalDailyFeedExact.toFixed(3)),
+    dailyDifferenceExact,
+    dailyDifferenceKg: Number(dailyDifferenceExact.toFixed(3)),
+    dailyDifferencePercent: Number(dailyDifferencePercent.toFixed(2)),
+    affectedSessionsCount,
+    totalSessionsCount: sessions.length,
   };
 }
 

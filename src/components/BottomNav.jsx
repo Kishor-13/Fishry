@@ -59,9 +59,9 @@ export default function BottomNav({ activeTab, setActiveTab, lang }) {
       </nav>
 
       {/* Desktop/Tablet Horizontal Navigation Bar */}
-      <div className="hidden md:block bg-white border-b border-slate-200 sticky top-[57px] z-20 shadow-sm">
-        <div className="max-w-7xl mx-auto px-6 flex items-center justify-between">
-          <div className="flex space-x-1 py-1.5">
+      <div className="hidden md:block bg-white border-b border-slate-200 sticky top-[57px] z-20 shadow-sm overflow-x-auto">
+        <div className="max-w-7xl mx-auto px-3 lg:px-6 flex items-center justify-between gap-2">
+          <div className="flex space-x-1 py-1.5 min-w-0 flex-wrap">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -69,20 +69,20 @@ export default function BottomNav({ activeTab, setActiveTab, lang }) {
                 <button
                   key={item.id}
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all duration-150 ${
+                  className={`flex items-center gap-1.5 px-2.5 lg:px-3.5 py-2 rounded-xl text-xs lg:text-sm font-semibold whitespace-nowrap transition-all duration-150 ${
                     isActive
                       ? 'bg-teal-50 text-teal-800 border border-teal-200/80 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
-                  <Icon className={`w-4 h-4 ${isActive ? 'text-teal-600' : 'text-slate-400'}`} />
+                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-600' : 'text-slate-400'}`} />
                   <span>{item.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="text-xs text-teal-800/80 font-medium bg-teal-50/80 px-3 py-1 rounded-full border border-teal-100">
+          <div className="hidden xl:block text-xs text-teal-800/80 font-medium bg-teal-50/80 px-3 py-1 rounded-full border border-teal-100 shrink-0">
             {t.maharashtraNote}
           </div>
         </div>

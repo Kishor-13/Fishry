@@ -251,32 +251,32 @@ console.log('▶ TEST D: Check Tray Calculations (Crustaceans Only)');
 const checkTrayResult10g = calculateVannameiCheckTray(2.91, 10.0);
 assert(checkTrayResult10g.isValid, 'Check Tray calculation is valid');
 assert(checkTrayResult10g.trayRatePerKg === 3.0, `Tray rate for 10g shrimp is 3.0 g/kg (got ${checkTrayResult10g.trayRatePerKg})`);
-// 2.91 * 3.0 = 8.73 -> rounded to 8.7g
-assert(Math.abs(checkTrayResult10g.trayFeedG - 8.7) < 0.1, `Check tray feed for 2.91 kg @ 3 g/kg = ~8.7g per tray (got ${checkTrayResult10g.trayFeedG}g)`);
+// 2.91 * 3.0 = 8.73 g
+assert(Math.abs(checkTrayResult10g.trayFeedG - 8.73) < 0.01, `Check tray feed for 2.91 kg @ 3 g/kg = ~8.73g per tray (got ${checkTrayResult10g.trayFeedG}g)`);
 
 // Check weight-based rates:
 // 1.5 - 4.0g -> 1.0 g/kg
 const checkTray3g = calculateVannameiCheckTray(2.91, 3.1);
 assert(checkTray3g.trayRatePerKg === 1.0, `Tray rate for 3.1g shrimp is 1.0 g/kg (got ${checkTray3g.trayRatePerKg})`);
-assert(checkTray3g.trayFeedG === 2.9, `Check tray feed for 2.91 kg @ 1.0 g/kg = 2.9g (got ${checkTray3g.trayFeedG}g)`);
+assert(checkTray3g.trayFeedG === 2.91, `Check tray feed for 2.91 kg @ 1.0 g/kg = 2.91g (got ${checkTray3g.trayFeedG}g)`);
 assert(checkTray3g.checkingInterval === '2 hours 30 minutes', `Checking interval for 3.1g is 2h 30m (got ${checkTray3g.checkingInterval})`);
 
 // 5.0 - 8.0g -> 2.0 g/kg
 const checkTray6g = calculateVannameiCheckTray(2.91, 6.0);
 assert(checkTray6g.trayRatePerKg === 2.0, `Tray rate for 6g shrimp is 2.0 g/kg (got ${checkTray6g.trayRatePerKg})`);
-assert(checkTray6g.trayFeedG === 5.8, `Check tray feed for 2.91 kg @ 2.0 g/kg = 5.8g (got ${checkTray6g.trayFeedG}g)`);
+assert(checkTray6g.trayFeedG === 5.82, `Check tray feed for 2.91 kg @ 2.0 g/kg = 5.82g (got ${checkTray6g.trayFeedG}g)`);
 
 // >23g -> 5.0 g/kg
 const checkTray25g = calculateVannameiCheckTray(2.91, 25.0);
 assert(checkTray25g.trayRatePerKg === 5.0, `Tray rate for 25g shrimp is 5.0 g/kg (got ${checkTray25g.trayRatePerKg})`);
-assert(checkTray25g.trayFeedG === 14.6, `Check tray feed for 2.91 kg @ 5.0 g/kg = 14.6g (got ${checkTray25g.trayFeedG}g)`);
+assert(checkTray25g.trayFeedG === 14.55, `Check tray feed for 2.91 kg @ 5.0 g/kg = 14.55g (got ${checkTray25g.trayFeedG}g)`);
 assert(checkTray25g.checkingInterval === '1 hour 30 minutes', `Checking interval for 25g is 1h 30m (got ${checkTray25g.checkingInterval})`);
 
 // Verification: Each session uses its own feed allocation
 const traySession1 = calculateVannameiCheckTray(2.91, 10.0);
 const traySession2Adjusted = calculateVannameiCheckTray(3.13, 10.0);
-assert(traySession1.trayFeedG === 8.7, 'Session 1 (2.91 kg) check tray = 8.7g');
-assert(traySession2Adjusted.trayFeedG === 9.4, 'Session 2 adjusted (3.13 kg) check tray = 9.4g');
+assert(traySession1.trayFeedG === 8.73, 'Session 1 (2.91 kg) check tray = 8.73g');
+assert(traySession2Adjusted.trayFeedG === 9.39, 'Session 2 adjusted (3.13 kg) check tray = 9.39g');
 assert(traySession1.trayFeedG !== traySession2Adjusted.trayFeedG, 'Each session has an independently calculated check tray quantity');
 
 // Verification: Check tray is monitoring sample only, NEVER added to daily pond requirement
